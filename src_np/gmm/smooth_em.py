@@ -20,6 +20,10 @@ class SmoothEMGaussianMixtureModel:
     By default, initialize at most 24 components from the design points.
     ``initial_components=None`` retains the overcomplete reference initialization
     with one component at every design point for ablation experiments.
+    ``leave_one_out=True`` excludes each design point's source observation
+    from bandwidth calibration and empirical moments.
+    ``cap_effective_dimension=True`` bounds the effective dimension estimate
+    by the ambient dimension.
     """
 
     def __init__(
@@ -47,6 +51,9 @@ class SmoothEMGaussianMixtureModel:
         # Accepted only for compatibility with older UI declarations.  The
         # laboratory procedure prunes zero weights and never merges components.
         merge_threshold=None,
+        *,
+        leave_one_out=False,
+        cap_effective_dimension=False,
     ):
         self.initial_components = initial_components
         self.mode = str(mode)
@@ -69,6 +76,8 @@ class SmoothEMGaussianMixtureModel:
         self.design_batch_size = int(design_batch_size)
         self.random_state = random_state
         self.merge_threshold = merge_threshold
+        self.leave_one_out = bool(leave_one_out)
+        self.cap_effective_dimension = bool(cap_effective_dimension)
         self._validate_configuration()
 
     def _validate_configuration(self):
@@ -175,11 +184,15 @@ class SmoothEMGaussianMixtureModel:
 
     def _bandwidth(self, X, design):
         target = self.target_neighbor_count
+        leave_out_indices = self.design_indices_ if self.leave_one_out else None
         if target is None:
-            target = max(
-                1.0,
-                min(float(X.shape[0] - 1), self.target_neighbor_fraction * X.shape[0]),
-            )
+            if self.leave_one_out:
+                target = self.target_neighbor_fraction * (X.shape[0] - 1)
+            else:
+                target = max(
+                    1.0,
+                    min(float(X.shape[0] - 1), self.target_neighbor_fraction * X.shape[0]),
+                )
         return float(
             select_s_values_by_average_kernel_count(
                 X,
@@ -187,14 +200,16 @@ class SmoothEMGaussianMixtureModel:
                 target_neighbor_counts=[target],
                 test_centers=design,
                 max_bisection_steps=50,
+                leave_out_indices=leave_out_indices,
             )[0]
         )
 
-    def _moment_design(self, X, design, s):
+    def _moment_design(self, X, design, s, leave_out_indices=None):
         """Return the prototype's localized zeroth and vector first moments."""
         zeroth = np.zeros(design.shape[0], dtype=float)
         first = np.zeros_like(design, dtype=float)
         s2 = s * s
+        denominator = X.shape[0] - int(leave_out_indices is not None)
         for c0 in range(0, design.shape[0], self.design_batch_size):
             c1 = min(c0 + self.design_batch_size, design.shape[0])
             centers = design[c0:c1]
@@ -206,8 +221,13 @@ class SmoothEMGaussianMixtureModel:
                 kernel = np.exp(-0.5 * np.sum(difference * difference, axis=2) / s2)
                 c0_sum += np.sum(kernel, axis=0)
                 c1_sum += np.sum(difference * kernel[:, :, None], axis=0)
-            zeroth[c0:c1] = c0_sum / X.shape[0]
-            first[c0:c1] = c1_sum / X.shape[0]
+            if leave_out_indices is not None:
+                difference = X[leave_out_indices[c0:c1]] - centers
+                kernel = np.exp(-0.5 * np.sum(difference * difference, axis=1) / s2)
+                c0_sum -= kernel
+                c1_sum -= difference * kernel[:, None]
+            zeroth[c0:c1] = c0_sum / denominator
+            first[c0:c1] = c1_sum / denominator
         return zeroth, first
 
     @staticmethod
@@ -344,7 +364,12 @@ class SmoothEMGaussianMixtureModel:
         )
 
     def _effective_dimension(self, design, C, means, variances, weights, s):
-        upper = max(20.0, float(np.ceil(1.5 * design.shape[1])))
+        ambient_dimension = float(design.shape[1])
+        lower = min(2.0, ambient_dimension) if self.cap_effective_dimension else 2.0
+        upper = (
+            ambient_dimension if self.cap_effective_dimension
+            else max(20.0, float(np.ceil(1.5 * ambient_dimension)))
+        )
         coarse_step = max(0.5, design.shape[1] / 40.0)
         log_factors = np.log1p(variances / (s * s))
         kernel = self._kernel_matrix(design, means, variances, s)
@@ -353,15 +378,17 @@ class SmoothEMGaussianMixtureModel:
             fitted = kernel @ (weights * np.exp(-0.5 * candidate * log_factors))
             return float(np.sum((fitted - C) ** 2))
 
-        coarse = np.arange(2.0, upper + 1e-12, coarse_step)
+        coarse = np.arange(lower, upper + 1e-12, coarse_step)
+        if self.cap_effective_dimension and coarse[-1] < upper:
+            coarse = np.append(coarse, upper)
         best = float(coarse[np.argmin([loss(value) for value in coarse])])
         fine_step = coarse_step / 5.0
-        fine = np.arange(
-            max(2.0, best - coarse_step),
-            min(upper, best + coarse_step) + 1e-12,
-            fine_step,
-        )
-        return float(fine[np.argmin([loss(value) for value in fine])])
+        fine_upper = min(upper, best + coarse_step)
+        fine = np.arange(max(lower, best - coarse_step), fine_upper + 1e-12, fine_step)
+        if self.cap_effective_dimension and fine[-1] < fine_upper:
+            fine = np.append(fine, fine_upper)
+        estimate = float(fine[np.argmin([loss(value) for value in fine])])
+        return float(np.clip(estimate, lower, upper)) if self.cap_effective_dimension else estimate
 
     @staticmethod
     def _negative_log_likelihood(X, means, variances, weights):
@@ -433,8 +460,9 @@ class SmoothEMGaussianMixtureModel:
         design = self._design(X, rng)
         self.s_ = self._bandwidth(X, design)
         self.design_points_ = design.copy()
+        leave_out_indices = self.design_indices_ if self.leave_one_out else None
         self.observed_zeroth_moments_, self.observed_moments_ = self._moment_design(
-            X, design, self.s_
+            X, design, self.s_, leave_out_indices=leave_out_indices
         )
         initial_count = self._initial_component_count(design)
         means = (

@@ -1,0 +1,14 @@
+{
+  "repeats": 32,
+  "data_seed": 2611300100,
+  "start_seed": 2611300200,
+  "n": 800,
+  "rare_weight": [0.005, 0.01, 0.02, 0.03, 0.05, 0.08, 0.12, 0.2, 0.3333333333333333],
+  "wide_sd": [1, 1.5, 2, 2.5, 3, 3.5, 4, 5, 6, 8],
+  "local_separation": [4, 5, 6, 8, 10, 14],
+  "background_fraction": [0.15, 0.30, 0.45, 0.60, 0.75, 0.90],
+  "profile_amplitude": [0.40, 0.80, 0.98],
+  "disk_fraction": [0.005, 0.02, 0.05, 0.10, 0.20, 0.35],
+  "disk_distance": [0.6, 1, 1.5, 2.5, 4],
+  "selection": "Check ordered slices for observed best-of-50 rates at or below 20% and at or above 70%, and adequate local brackets for crossings. Also retain scenarios if a cell shows an absolute 1-vs-50 gap of at least 3/32, or at least two different cells show divergences in the same direction among at least two distinct repeat indices. The designed start alone does not qualify. Rate neutral controls and historical anchors are retained where relevant and can share random numbers. Refine crossing regions on independent seeds and include the pilot brackets."
+}

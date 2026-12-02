@@ -109,6 +109,45 @@ def test_smooth_em_initial_centers_preserve_data_duplicates():
     assert len(np.unique(initial, axis=0)) == 2
 
 
+def test_smooth_em_leave_one_out_uses_same_source_rows_for_width_and_moments():
+    X = np.array([[0.0], [0.0], [1.0], [2.0], [4.0]])
+    model = SmoothEMGaussianMixtureModel(
+        n_design_points=len(X),
+        leave_one_out=True,
+        target_neighbor_fraction=0.4,
+        data_batch_size=2,
+        design_batch_size=2,
+        max_steps=0,
+        random_state=3,
+    ).fit(X)
+
+    difference = X[None, :, :] - model.design_points_[:, None, :]
+    kernel = np.exp(-0.5 * (difference[:, :, 0] / model.s_) ** 2)
+    kernel[np.arange(len(X)), model.design_indices_] = 0.0
+    expected_count = kernel.sum(axis=1)
+    np.testing.assert_allclose(expected_count.mean(), 0.4 * (len(X) - 1), rtol=2e-3)
+    np.testing.assert_allclose(model.observed_zeroth_moments_, expected_count / (len(X) - 1))
+    np.testing.assert_allclose(
+        model.observed_moments_,
+        np.sum(difference * kernel[:, :, None], axis=1) / (len(X) - 1),
+    )
+
+
+def test_smooth_em_can_cap_the_effective_dimension_at_the_ambient_dimension():
+    design = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]])
+    means = design[:1]
+    target = np.exp(-np.array([0.0, 0.25])) / 8.0
+    arguments = (design, target, means, np.ones(1), np.ones(1), 1.0)
+
+    np.testing.assert_allclose(
+        SmoothEMGaussianMixtureModel()._effective_dimension(*arguments), 6.0
+    )
+    capped = SmoothEMGaussianMixtureModel(cap_effective_dimension=True)
+    assert capped._effective_dimension(*arguments) == 3.0
+    assert capped._effective_dimension(design[:, :1], target, means[:, :1],
+                                       np.ones(1), np.ones(1), 1.0) == 1.0
+
+
 def test_reduced_initial_component_count_uses_distinct_spread_out_design_rows():
     model = SmoothEMGaussianMixtureModel(initial_components=2)
     design = np.array([[0.0], [0.1], [10.0]])

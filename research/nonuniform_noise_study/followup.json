@@ -1,0 +1,19 @@
+{
+  "seed_start": 2026140000,
+  "selected": "comp_near",
+  "metric": "kl",
+  "primary_contrasts": [
+    ["affine60", "comp_fixed"],
+    ["affine60", "hard_0.9"],
+    ["affine_randomized", "hard_1.25"]
+  ],
+  "familywise_confidence": 0.95,
+  "smooth_filter_selection": "smooth_filter_0.85_count had similar pooled pilot KL and considerably more fits with three active components than the density preset at the same filter strength. Compare against EM on exactly the same retained training rows.",
+  "models": ["comp_near", "comp_fixed", "em3", "em_uniform", "em_rotated_uniform", "em_rotated_affine", "hard_0.9", "hard_1.1", "hard_1.25", "soft_0.55", "loo_0.85", "smooth_default", "smooth_12_0.12_0.1", "smooth_filter_0.85_count"],
+  "scenarios": {
+    "affine60": ["affine", 0.60, 5, 2, 800, false],
+    "affine_randomized": ["affine", 0.45, 5, 2, 800, true],
+    "affine_randomized_less_separated": ["affine", 0.45, 4.5, 2, 1200, true],
+    "wave": ["wave", 0.45, 5, 2, 800, false]
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "n": 800,
+  "d": 30,
+  "n_test": 16384,
+  "repeats": 24,
+  "train_seed": 2611305100,
+  "test_seed": 2611305200,
+  "fit_seed": 2611305300,
+  "smoke_seeds": [2611306100, 2611306200, 2611306300],
+  "cases": {"clean": ["clean"], "rare": ["rare", 0.02], "cloud": ["disk", 0.01, 4], "affine": ["affine", 0.75, 0.8]},
+  "kmeans_restarts": 50,
+  "moment": {"n_zero_moments": 0, "n_second_moments": 0, "n_radial_second_moments": 1, "radial_second_moment_weight": 3, "compensated_radial_second_moments": true, "leave_one_out": true, "n_test_centers": 48, "max_steps": 32},
+  "smooth": {"mode": "inhomogeneous", "n_design_points": 720, "initial_components": 24, "max_steps": 7, "internal_steps": 5, "n_directions": 5, "base_variance": 1, "regularization": 1, "min_variance": 0.05, "max_variance": 8, "active_weight_tol": 1e-8, "leave_one_out": true, "cap_effective_dimension": true}
+}

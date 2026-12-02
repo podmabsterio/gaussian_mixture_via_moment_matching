@@ -1,0 +1,6 @@
+# Numerical environment used for the archived paired experiments (Python 3.11.7).
+numpy==2.4.6
+scipy==1.17.1
+scikit-learn==1.9.1
+threadpoolctl==3.6.0
+joblib==1.6.0
