@@ -84,6 +84,7 @@ def test_smooth_em_declaration_matches_public_contract():
         for parameter in declaration["parameters"]
     }
     assert defaults["initial_components"] == 24
+    assert defaults["initial_component_rule"] == "fixed"
     assert defaults["n_design_points"] == 720
     assert defaults["regularization"] == 1.0
     assert defaults["leave_one_out"] is False
@@ -92,7 +93,12 @@ def test_smooth_em_declaration_matches_public_contract():
     for mode, expected_steps in (("homogeneous", 3), ("inhomogeneous", 7)):
         parameters = store.resolve_parameters(
             declaration["parameters"],
-            {"mode": mode, "leave_one_out": True, "cap_effective_dimension": True},
+            {
+                "mode": mode,
+                "leave_one_out": True,
+                "cap_effective_dimension": True,
+                "initial_component_rule": "sqrt",
+            },
             "model",
         )
         assert parameters["max_steps"] is None
@@ -101,6 +107,7 @@ def test_smooth_em_declaration_matches_public_contract():
         assert model.weight_steps == parameters["weight_steps"]
         assert model.leave_one_out is True
         assert model.cap_effective_dimension is True
+        assert model.initial_component_rule == "sqrt"
 
 
 def test_compiler_applies_ui_and_hidden_defaults(tmp_path):

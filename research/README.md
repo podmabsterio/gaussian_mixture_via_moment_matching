@@ -110,7 +110,16 @@ $noise = 'research/nonuniform_noise_study/followup.json'
 ```powershell
 & $py -B "$km/stage2/run.py" --workers 4 --output results/kmeans_stage2
 & $py -B "$km/stage2/summarize.py" results/kmeans_stage2
+& $py -B "$km/stage2/run.py" --workers 4 --initial-component-rule sqrt --output results/kmeans_stage2_sqrt
+& $py -B "$km/stage2/summarize.py" results/kmeans_stage2_sqrt
 ```
+
+Стандартный план использует режим `fixed` и старт с 24 компонент.
+При `--initial-component-rule sqrt` стартовое число равно
+$\lceil\sqrt J\rceil$, где $J$ — фактическое число опор. Для $J=720$
+это 27 компонент. Оба запуска используют одни и те же настройки
+данных и seed из плана. В `samples.json` сохраняется фактическое
+стартовое число компонент Smooth EM в поле `k_initial`.
 
 При повторном запуске с той же папкой добавьте `--resume`. Продолжение
 проверяет план, контрольные суммы исходников, версии зависимостей и

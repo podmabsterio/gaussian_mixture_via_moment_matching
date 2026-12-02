@@ -8,6 +8,8 @@ and Section 3 inhomogeneous procedures from the original interactive prototype.
 
 from __future__ import annotations
 
+from math import ceil, sqrt
+
 import numpy as np
 
 from src_np.bandwidth_selection import select_s_values_by_average_kernel_count
@@ -17,9 +19,10 @@ from src_np.iteration import IterationSnapshot, MixtureParameters
 class SmoothEMGaussianMixtureModel:
     """Overcomplete smoothed moment/EM estimator for spherical GMMs.
 
-    By default, initialize at most 24 components from the design points.
-    ``initial_components=None`` retains the overcomplete reference initialization
-    with one component at every design point for ablation experiments.
+    The default rule, ``initial_component_rule="fixed"``, uses up to
+    ``initial_components`` design points (24 by default, or all points when
+    ``initial_components=None``). The ``"sqrt"`` rule starts with ceil(sqrt(J))
+    components, where J is the number of selected design points.
     ``leave_one_out=True`` excludes each design point's source observation
     from bandwidth calibration and empirical moments.
     ``cap_effective_dimension=True`` bounds the effective dimension estimate
@@ -52,10 +55,12 @@ class SmoothEMGaussianMixtureModel:
         # laboratory procedure prunes zero weights and never merges components.
         merge_threshold=None,
         *,
+        initial_component_rule="fixed",
         leave_one_out=False,
         cap_effective_dimension=False,
     ):
         self.initial_components = initial_components
+        self.initial_component_rule = str(initial_component_rule)
         self.mode = str(mode)
         self.target_neighbor_fraction = float(target_neighbor_fraction)
         self.target_neighbor_count = target_neighbor_count
@@ -81,6 +86,8 @@ class SmoothEMGaussianMixtureModel:
         self._validate_configuration()
 
     def _validate_configuration(self):
+        if self.initial_component_rule not in ("fixed", "sqrt"):
+            raise ValueError("initial_component_rule must be 'fixed' or 'sqrt'")
         if self.initial_components is not None:
             self.initial_components = int(self.initial_components)
             if self.initial_components < 1:
@@ -171,6 +178,8 @@ class SmoothEMGaussianMixtureModel:
         return points[indices].copy()
 
     def _initial_component_count(self, design):
+        if self.initial_component_rule == "sqrt":
+            return ceil(sqrt(design.shape[0]))
         if self.initial_components is not None:
             return min(self.initial_components, design.shape[0])
         return design.shape[0]

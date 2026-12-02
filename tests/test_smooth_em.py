@@ -77,6 +77,24 @@ def test_smooth_em_default_initial_component_count_is_capped_at_24():
     )
 
 
+def test_smooth_em_sqrt_rule_uses_the_number_of_available_design_points():
+    model = SmoothEMGaussianMixtureModel(
+        initial_component_rule="sqrt",
+        n_design_points=30,
+        max_steps=0,
+        random_state=23,
+    )
+    X = _data()
+
+    model.fit(X)
+    assert len(model.design_points_) == 30
+    assert model.history_[0].metadata["n_components"] == 6
+
+    model.fit(X[:16])
+    assert len(model.design_points_) == 16
+    assert model.history_[0].metadata["n_components"] == 4
+
+
 def test_smooth_em_reference_initialization_remains_available():
     model = SmoothEMGaussianMixtureModel(
         mode="inhomogeneous",

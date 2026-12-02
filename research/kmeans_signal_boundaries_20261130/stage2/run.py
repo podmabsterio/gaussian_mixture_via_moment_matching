@@ -118,6 +118,8 @@ def one_fit(method, x, initial, bandwidth, random_state, plan, true_means, test,
             result = score_fit(estimator, method, true_means, test, test_log_truth)
         convergence = getattr(estimator, "converged_", None)
         result["converged"] = None if convergence is None else bool(convergence)
+        if method == "smooth":
+            result["k_initial"] = estimator.history_[0].metadata["n_components"]
         if method.startswith("mom_"):
             result["probe_indices"] = estimator.base_leave_out_indices_.tolist()
             result["bandwidth"] = float(estimator.s_values[0])
@@ -208,6 +210,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--plan", type=Path, default=HERE / "plan.json")
+    parser.add_argument("--initial-component-rule", choices=("fixed", "sqrt"),
+                        help="Override the Smooth EM initialization rule from the plan.")
     parser.add_argument("--smoke", action="store_true")
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--workers", type=int, default=4)
@@ -215,6 +219,8 @@ def main():
     if args.smoke and args.resume:
         parser.error("--smoke and --resume are mutually exclusive")
     plan = read_json(args.plan)
+    if args.initial_component_rule is not None:
+        plan["smooth"]["initial_component_rule"] = args.initial_component_rule
     if args.smoke:
         for key, value in zip(("train_seed", "test_seed", "fit_seed"), plan["smoke_seeds"], strict=True):
             plan[key] = value
