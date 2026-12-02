@@ -101,6 +101,10 @@ def bootstrap_mean(values):
 
 def aggregate(rows, plan):
     summary, contrasts = [], []
+    smooth_uses_stopping_test = any(
+        plan["smooth"].get(tolerance, 0) > 0
+        for tolerance in ("objective_rtol", "objective_atol")
+    )
     for condition in plan["cases"]:
         group = [r for r in rows if r["condition"] == condition]
         bad = [r for r in group if r["starts"]["km"]["max_error"] > THRESHOLD]
@@ -112,10 +116,13 @@ def aggregate(rows, plan):
                 errors = [fit["max_error"] for fit in valid if fit["max_error"] is not None]
                 kl = [fit["forward_kl"] for fit in valid]
                 components = Counter(fit["k"] for fit in valid)
+                uses_stopping_test = method.startswith("em_") or (
+                    method == "smooth" and smooth_uses_stopping_test
+                )
                 summary.append(dict(base, method=method, recovered=sum(fit["recovered"] for fit in fits),
                                     finite=len(valid), failed=len(fits)-len(valid),
                                     nonconverged=sum(fit.get("converged") is False for fit in valid)
-                                    if method.startswith("em_") or method == "smooth" else None,
+                                    if uses_stopping_test else None,
                                     mean_kl=float(np.mean(kl)) if kl else None,
                                     median_error=float(np.median(errors)) if errors else None, error_n=len(errors),
                                     k_histogram=" ".join(f"{k}:{v}" for k, v in sorted(components.items())),

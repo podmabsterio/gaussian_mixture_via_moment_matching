@@ -1,6 +1,8 @@
 import json
 
 import numpy as np
+import pytest
+from scipy.special import softmax
 
 from src_np.gmm import SmoothEMGaussianMixtureModel
 from src_np.iteration import IterationSnapshot
@@ -39,6 +41,43 @@ def test_smooth_em_homogeneous_fulfills_model_contract_and_callback():
     )
 
 
+@pytest.mark.parametrize("variance", [0.01, 20.0])
+def test_smooth_em_homogeneous_labeling_uses_the_known_variance(variance):
+    X = np.array([[-0.2], [-0.05], [0.02], [0.13], [0.35]])
+    model = SmoothEMGaussianMixtureModel(
+        mode="homogeneous",
+        initial_components=2,
+        base_variance=variance,
+        n_design_points=len(X),
+        target_neighbor_count=2,
+        regularization=0,
+        max_steps=1,
+        internal_steps=1,
+        random_state=23,
+    ).fit(X)
+
+    before_labeling = model.history_[-2].parameters
+    log_scores = (
+        np.log(before_labeling.weights)
+        - (X - before_labeling.means.T) ** 2 / (2 * variance)
+    )
+    responsibilities = softmax(log_scores, axis=1)
+    expected_means = (responsibilities.T @ X) / responsibilities.sum(axis=0)[:, None]
+
+    np.testing.assert_allclose(model.means_, expected_means, atol=1e-12)
+    np.testing.assert_allclose(model.weights_, responsibilities.mean(axis=0), atol=1e-12)
+    np.testing.assert_allclose(model.sigmas_**2, variance, atol=1e-12)
+
+
+@pytest.mark.parametrize(
+    ("X", "message"),
+    [(np.empty((4, 0)), "one feature"), (np.ones((4, 2)), "nonconstant")],
+)
+def test_smooth_em_reports_invalid_data_before_bandwidth_selection(X, message):
+    with pytest.raises(ValueError, match=message):
+        SmoothEMGaussianMixtureModel(leave_one_out=True).fit(X)
+
+
 def test_smooth_em_inhomogeneous_has_bounded_spherical_variances_and_is_reproducible():
     X = _data(12)
     kwargs = dict(
@@ -59,6 +98,26 @@ def test_smooth_em_inhomogeneous_has_bounded_spherical_variances_and_is_reproduc
     assert np.all(first.sigmas_**2 <= first.max_variance)
     assert np.all(first.weights_ >= 0)
     np.testing.assert_allclose(np.sum(first.weights_), 1.0)
+
+
+def test_smooth_em_bandwidth_and_fit_are_stable_after_large_translation():
+    X = _data(42)
+    options = {
+        "leave_one_out": True,
+        "cap_effective_dimension": True,
+        "initial_components": 10,
+        "n_design_points": 48,
+        "max_steps": 2,
+        "random_state": 21,
+    }
+    shift = np.array([1e8, -1e8])
+    original = SmoothEMGaussianMixtureModel(**options).fit(X)
+    translated = SmoothEMGaussianMixtureModel(**options).fit(X + shift)
+
+    np.testing.assert_allclose(translated.s_, original.s_, rtol=1e-7)
+    np.testing.assert_allclose(translated.means_ - shift, original.means_, atol=1e-6)
+    np.testing.assert_allclose(translated.sigmas_, original.sigmas_, atol=1e-6)
+    np.testing.assert_allclose(translated.weights_, original.weights_, atol=1e-8)
 
 
 def test_smooth_em_default_initial_component_count_is_capped_at_24():

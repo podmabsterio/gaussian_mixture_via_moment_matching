@@ -202,12 +202,14 @@ class SmoothEMGaussianMixtureModel:
                     1.0,
                     min(float(X.shape[0] - 1), self.target_neighbor_fraction * X.shape[0]),
                 )
+        # A common origin prevents cancellation in the kernel count's squared distances.
+        origin = X[0]
         return float(
             select_s_values_by_average_kernel_count(
-                X,
+                X - origin,
                 1,
                 target_neighbor_counts=[target],
-                test_centers=design,
+                test_centers=design - origin,
                 max_bisection_steps=50,
                 leave_out_indices=leave_out_indices,
             )[0]
@@ -345,9 +347,10 @@ class SmoothEMGaussianMixtureModel:
         )
 
     def _adaptive_labeling(
-        self, X, means, variances, weights, effective_dimension, directions
+        self, X, means, variances, weights, effective_dimension, directions=None
     ):
-        variances = np.clip(variances, self.min_variance, self.max_variance)
+        if self.mode == "inhomogeneous":
+            variances = np.clip(variances, self.min_variance, self.max_variance)
         difference = X[:, None, :] - means[None, :, :]
         log_probability = np.log(np.maximum(weights, 1e-300))[None, :] - 0.5 * (
             effective_dimension * np.log(variances)[None, :]
@@ -360,6 +363,10 @@ class SmoothEMGaussianMixtureModel:
         )
         nk = np.sum(responsibilities, axis=0)
         means = (responsibilities.T @ X) / np.maximum(nk[:, None], 1e-12)
+        weights = nk / np.sum(nk)
+        if self.mode == "homogeneous":
+            return means, variances, weights
+
         projected = np.einsum(
             "nkd,ld->nkl", X[:, None, :] - means[None, :, :], directions
         )
@@ -369,7 +376,7 @@ class SmoothEMGaussianMixtureModel:
         return (
             means,
             np.clip(variances, self.min_variance, self.max_variance),
-            nk / np.sum(nk),
+            weights,
         )
 
     def _effective_dimension(self, design, C, means, variances, weights, s):
@@ -461,10 +468,17 @@ class SmoothEMGaussianMixtureModel:
 
     def fit(self, X, iteration_callback=None, **dataset):
         X = np.asarray(X, dtype=float)
-        if X.ndim != 2 or X.shape[0] < 2 or not np.all(np.isfinite(X)):
+        if (
+            X.ndim != 2
+            or X.shape[0] < 2
+            or X.shape[1] == 0
+            or not np.all(np.isfinite(X))
+        ):
             raise ValueError(
-                "X must be a finite two-dimensional array with at least two observations"
+                "X must be a finite two-dimensional array with at least two observations and one feature"
             )
+        if np.all(X == X[0]):
+            raise ValueError("Automatic bandwidth selection requires nonconstant observations")
         rng = np.random.default_rng(self.random_state)
         design = self._design(X, rng)
         self.s_ = self._bandwidth(X, design)
@@ -620,9 +634,8 @@ class SmoothEMGaussianMixtureModel:
                         homogeneous_moments=True,
                     )
                 means, variances, weights = self._adaptive_labeling(
-                    X, means, variances, weights, X.shape[1], np.eye(X.shape[1])
+                    X, means, variances, weights, X.shape[1]
                 )
-                variances = np.full(len(weights), self.base_variance)
                 iteration += 1
                 report(
                     iteration,
