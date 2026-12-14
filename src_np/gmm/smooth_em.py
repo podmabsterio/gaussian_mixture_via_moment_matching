@@ -1,9 +1,8 @@
-"""Smooth EM with descent-checked weight updates and regularized diagnostics.
+"""Fit spherical Gaussian mixtures using localized zeroth and first moments.
 
-The method estimates the number of active components by simplex weight pruning
-rather than receiving the oracle number of components. It uses localized
-zeroth and vector first moments. The two modes are the Section 2.5 homogeneous
-and Section 3 inhomogeneous procedures from the original interactive prototype.
+Both modes start with a set of candidate centers and prune components as
+their weights shrink. The homogeneous mode keeps a shared variance fixed.
+The inhomogeneous mode estimates a variance for each surviving component.
 """
 
 from __future__ import annotations
@@ -466,20 +465,8 @@ class SmoothEMGaussianMixtureModel:
             self._negative_log_likelihood(X, means, variances, weights),
         )
 
-    def fit(self, X, iteration_callback=None, **dataset):
-        X = np.asarray(X, dtype=float)
-        if (
-            X.ndim != 2
-            or X.shape[0] < 2
-            or X.shape[1] == 0
-            or not np.all(np.isfinite(X))
-        ):
-            raise ValueError(
-                "X must be a finite two-dimensional array with at least two observations and one feature"
-            )
-        if np.all(X == X[0]):
-            raise ValueError("Automatic bandwidth selection requires nonconstant observations")
-        rng = np.random.default_rng(self.random_state)
+    def _initialize(self, X, rng):
+        """Calibrate the kernel and seed the mixture before the first update."""
         design = self._design(X, rng)
         self.s_ = self._bandwidth(X, design)
         self.design_points_ = design.copy()
@@ -500,6 +487,9 @@ class SmoothEMGaussianMixtureModel:
             np.dot(self.observed_zeroth_moments_, initial_kernel @ weights)
             / np.dot(self.observed_zeroth_moments_, self.observed_zeroth_moments_)
         )
+        return design, means, variances, weights, homogeneous_nu
+
+    def _reset_history(self):
         self.history_ = []
         self.objective_history_ = []
         self.moment_objective_history_ = []
@@ -507,81 +497,122 @@ class SmoothEMGaussianMixtureModel:
         self.weight_objective_history_ = []
         self.negative_log_likelihood_history_ = []
         self.converged_ = False
+
+    def _record_iteration(
+        self, X, design, means, variances, weights, iteration, phase, *,
+        effective_dimension, nu, homogeneous_moments, iteration_callback,
+        penalty=None, external=0, internal=0,
+    ):
+        """Evaluate the current mixture and publish the same snapshot to the callback."""
+        zero_loss, first_loss, nll = self._diagnostics(
+            X,
+            design,
+            self.observed_zeroth_moments_,
+            self.observed_moments_,
+            self.s_,
+            means,
+            variances,
+            weights,
+            effective_dimension,
+            nu,
+            homogeneous_moments,
+        )
+        moment_loss = zero_loss + first_loss
+        strength = (
+            self.regularization
+            if homogeneous_moments
+            else self.regularization / (nu ** 2)
+        )
+        # This smoothed entropy has exactly the derivative used by
+        # _solve_weights, including at zero simplex weights.
+        safe_weights = weights + 1e-12
+        entropy_penalty = -strength / len(design) * float(
+            np.sum(safe_weights * np.log(safe_weights))
+        )
+        weight_objective = zero_loss + entropy_penalty
+        loss = moment_loss + entropy_penalty
+        snapshot = IterationSnapshot(
+            iteration=iteration,
+            loss=loss,
+            parameters=MixtureParameters.spherical(
+                means, weights, np.sqrt(variances)
+            ),
+            phase=phase,
+            losses={
+                "zeroth_moment": zero_loss,
+                "first_moment": first_loss,
+                "moment_objective": moment_loss,
+                "entropy_penalty": entropy_penalty,
+                "weight_objective": weight_objective,
+                "negative_log_likelihood": nll,
+            },
+            metadata={
+                "bandwidth": self.s_,
+                "mode": self.mode,
+                "n_components": len(means),
+                "effective_dimension": effective_dimension,
+                "nu": nu,
+                "penalty": penalty,
+                "external_step": external,
+                "internal_step": internal,
+            },
+        )
+        self.history_.append(snapshot)
+        self.objective_history_.append(loss)
+        self.moment_objective_history_.append(moment_loss)
+        self.entropy_penalty_history_.append(entropy_penalty)
+        self.weight_objective_history_.append(weight_objective)
+        self.negative_log_likelihood_history_.append(nll)
+        if iteration_callback is not None:
+            iteration_callback(snapshot)
+
+    def _sample_directions(self, rng, dimension):
+        """Use one set of unit directions for all variance updates in a fit."""
+        directions = rng.normal(size=(min(self.n_directions, dimension), dimension))
+        norms = np.linalg.norm(directions, axis=1, keepdims=True)
+        return directions / np.maximum(norms, np.finfo(float).tiny)
+
+    def fit(self, X, iteration_callback=None, **dataset):
+        """Fit observations in rows of X and return this estimator.
+
+        The callback receives a snapshot at initialization, after each
+        moment update and after each labeling step. Convergence is checked
+        only when a full block of updates and labeling has finished.
+        """
+        X = np.asarray(X, dtype=float)
+        if (
+            X.ndim != 2
+            or X.shape[0] < 2
+            or X.shape[1] == 0
+            or not np.all(np.isfinite(X))
+        ):
+            raise ValueError(
+                "X must be a finite two-dimensional array with at least two observations and one feature"
+            )
+        if np.all(X == X[0]):
+            raise ValueError("Automatic bandwidth selection requires nonconstant observations")
+        rng = np.random.default_rng(self.random_state)
+        design, means, variances, weights, nu = self._initialize(X, rng)
+        self._reset_history()
+        dimension = X.shape[1]
+        effective_dimension = float(dimension)
+        shared_variance = self.mode == "homogeneous"
+        directions = None
+        iteration = 0
         previous_block_loss = None
         stable_blocks = 0
 
-        def report(
-            iteration,
-            phase,
-            *,
-            effective_dimension,
-            nu=None,
-            penalty=None,
-            external=0,
-            internal=0,
-            homogeneous_moments=False,
-        ):
-            zero_loss, first_loss, nll = self._diagnostics(
-                X,
-                design,
-                self.observed_zeroth_moments_,
-                self.observed_moments_,
-                self.s_,
-                means,
-                variances,
-                weights,
-                effective_dimension,
-                1.0 if nu is None else nu,
-                homogeneous_moments,
+        def report(phase, *, homogeneous_moments, external=0, internal=0, penalty=None):
+            self._record_iteration(
+                X, design, means, variances, weights, iteration, phase,
+                effective_dimension=effective_dimension,
+                nu=nu,
+                homogeneous_moments=homogeneous_moments,
+                iteration_callback=iteration_callback,
+                external=external,
+                internal=internal,
+                penalty=penalty,
             )
-            moment_loss = zero_loss + first_loss
-            strength = (
-                self.regularization
-                if homogeneous_moments
-                else self.regularization / ((1.0 if nu is None else nu) ** 2)
-            )
-            # This smoothed entropy has exactly the derivative used by
-            # _solve_weights, including at zero simplex weights.
-            safe_weights = weights + 1e-12
-            entropy_penalty = -strength / len(design) * float(
-                np.sum(safe_weights * np.log(safe_weights))
-            )
-            weight_objective = zero_loss + entropy_penalty
-            loss = moment_loss + entropy_penalty
-            snapshot = IterationSnapshot(
-                iteration=iteration,
-                loss=loss,
-                parameters=MixtureParameters.spherical(
-                    means, weights, np.sqrt(variances)
-                ),
-                phase=phase,
-                losses={
-                    "zeroth_moment": zero_loss,
-                    "first_moment": first_loss,
-                    "moment_objective": moment_loss,
-                    "entropy_penalty": entropy_penalty,
-                    "weight_objective": weight_objective,
-                    "negative_log_likelihood": nll,
-                },
-                metadata={
-                    "bandwidth": self.s_,
-                    "mode": self.mode,
-                    "n_components": len(means),
-                    "effective_dimension": effective_dimension,
-                    "nu": nu,
-                    "penalty": penalty,
-                    "external_step": external,
-                    "internal_step": internal,
-                },
-            )
-            self.history_.append(snapshot)
-            self.objective_history_.append(loss)
-            self.moment_objective_history_.append(moment_loss)
-            self.entropy_penalty_history_.append(entropy_penalty)
-            self.weight_objective_history_.append(weight_objective)
-            self.negative_log_likelihood_history_.append(nll)
-            if iteration_callback is not None:
-                iteration_callback(snapshot)
 
         def check_convergence():
             nonlocal previous_block_loss, stable_blocks
@@ -600,165 +631,60 @@ class SmoothEMGaussianMixtureModel:
             self.converged_ = stable_blocks >= self.convergence_patience
             return self.converged_
 
-        iteration = 0
-        report(
-            iteration,
-            "initialization",
-            effective_dimension=float(X.shape[1]),
-            nu=homogeneous_nu,
-            homogeneous_moments=True,
-        )
-
-        effective_dimension = float(X.shape[1])
-        if self.mode == "homogeneous":
-            for external in range(1, self.max_steps + 1):
-                for internal in range(1, self.internal_steps + 1):
+        report("initialization", homogeneous_moments=True)
+        for external in range(1, self.max_steps + 1):
+            # The first block uses shared-variance moments in both modes.
+            # Its labeling step already estimates variances in the adaptive mode.
+            warmup = not shared_variance and external == 1
+            shared_moments = shared_variance or warmup
+            for internal in range(1, self.internal_steps + 1):
+                if shared_moments:
                     means, weights, nu = self._homogeneous_internal_step(
-                        design,
-                        self.observed_zeroth_moments_,
-                        self.observed_moments_,
-                        self.s_,
-                        means,
-                        weights,
+                        design, self.observed_zeroth_moments_, self.observed_moments_,
+                        self.s_, means, weights,
                     )
                     variances = np.full(len(weights), self.base_variance)
-                    iteration += 1
-                    report(
-                        iteration,
-                        "optimization",
-                        effective_dimension=float(X.shape[1]),
-                        nu=nu,
-                        penalty=self.regularization,
-                        external=external,
-                        internal=internal,
-                        homogeneous_moments=True,
+                    penalty = self.regularization
+                else:
+                    means, variances, weights, nu, penalty = self._inhomogeneous_internal_step(
+                        design, self.observed_zeroth_moments_, self.observed_moments_,
+                        self.s_, means, variances, weights, effective_dimension,
                     )
-                means, variances, weights = self._adaptive_labeling(
-                    X, means, variances, weights, X.shape[1]
-                )
                 iteration += 1
                 report(
-                    iteration,
-                    "labeling",
-                    effective_dimension=float(X.shape[1]),
-                    nu=nu,
-                    external=external,
-                    internal=self.internal_steps,
-                    homogeneous_moments=True,
+                    "warmup" if warmup else "optimization",
+                    homogeneous_moments=shared_moments,
+                    external=external, internal=internal, penalty=penalty,
                 )
-                if check_convergence():
-                    break
-        elif self.max_steps > 0:
-            # The prototype intentionally starts Section 3 with one complete
-            # Section 2.5 block before estimating heterogeneous variances.
-            for internal in range(1, self.internal_steps + 1):
-                means, weights, nu = self._homogeneous_internal_step(
-                    design,
-                    self.observed_zeroth_moments_,
-                    self.observed_moments_,
-                    self.s_,
-                    means,
-                    weights,
-                )
-                variances = np.full(len(weights), self.base_variance)
-                iteration += 1
-                report(
-                    iteration,
-                    "warmup",
-                    effective_dimension=float(X.shape[1]),
-                    nu=nu,
-                    penalty=self.regularization,
-                    external=1,
-                    internal=internal,
-                    homogeneous_moments=True,
-                )
-            directions = rng.normal(
-                size=(min(self.n_directions, X.shape[1]), X.shape[1])
-            )
-            directions /= np.maximum(
-                np.linalg.norm(directions, axis=1, keepdims=True), np.finfo(float).tiny
-            )
+
+            if warmup:
+                directions = self._sample_directions(rng, dimension)
             means, variances, weights = self._adaptive_labeling(
-                X, means, variances, weights, X.shape[1], directions
+                X, means, variances, weights,
+                dimension if shared_moments else effective_dimension,
+                directions,
             )
-            effective_dimension = self._effective_dimension(
-                design,
-                self.observed_zeroth_moments_,
-                means,
-                variances,
-                weights,
-                self.s_,
-            )
-            iteration += 1
-            report(
-                iteration,
-                "labeling",
-                effective_dimension=effective_dimension,
-                nu=np.power(
+            if not shared_variance:
+                effective_dimension = self._effective_dimension(
+                    design, self.observed_zeroth_moments_, means, variances, weights, self.s_
+                )
+                nu = np.power(
                     1.0 + self.base_variance / (self.s_ * self.s_),
                     effective_dimension / 2.0,
-                ),
-                external=1,
-                internal=self.internal_steps,
+                )
+            iteration += 1
+            report(
+                "labeling", homogeneous_moments=shared_variance,
+                external=external, internal=self.internal_steps,
             )
-            check_convergence()
-            for external in range(2, self.max_steps + 1):
-                for internal in range(1, self.internal_steps + 1):
-                    means, variances, weights, nu, penalty = (
-                        self._inhomogeneous_internal_step(
-                            design,
-                            self.observed_zeroth_moments_,
-                            self.observed_moments_,
-                            self.s_,
-                            means,
-                            variances,
-                            weights,
-                            effective_dimension,
-                        )
-                    )
-                    iteration += 1
-                    report(
-                        iteration,
-                        "optimization",
-                        effective_dimension=effective_dimension,
-                        nu=nu,
-                        penalty=penalty,
-                        external=external,
-                        internal=internal,
-                    )
-                means, variances, weights = self._adaptive_labeling(
-                    X, means, variances, weights, effective_dimension, directions
-                )
-                effective_dimension = self._effective_dimension(
-                    design,
-                    self.observed_zeroth_moments_,
-                    means,
-                    variances,
-                    weights,
-                    self.s_,
-                )
-                iteration += 1
-                report(
-                    iteration,
-                    "labeling",
-                    effective_dimension=effective_dimension,
-                    nu=np.power(
-                        1.0 + self.base_variance / (self.s_ * self.s_),
-                        effective_dimension / 2.0,
-                    ),
-                    external=external,
-                    internal=self.internal_steps,
-                )
-                if check_convergence():
-                    break
+            if check_convergence():
+                break
 
         self.means_ = np.asarray(means, dtype=float)
         self.sigmas_ = np.sqrt(np.asarray(variances, dtype=float))
         self.weights_ = np.asarray(weights, dtype=float)
         self.weights_ /= np.sum(self.weights_)
-        self.effective_dimension_ = float(
-            effective_dimension if self.mode == "inhomogeneous" else X.shape[1]
-        )
+        self.effective_dimension_ = float(effective_dimension)
         self.amplitudes_ = self.weights_ * np.exp(
             -0.5
             * self.effective_dimension_

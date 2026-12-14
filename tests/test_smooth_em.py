@@ -443,3 +443,29 @@ def test_zero_convergence_tolerances_use_full_iteration_budget():
 
     assert not model.converged_
     assert sum(snapshot.phase == "labeling" for snapshot in model.history_) == 4
+
+
+@pytest.mark.parametrize("mode", ["homogeneous", "inhomogeneous"])
+@pytest.mark.parametrize("blocks", [0, 1, 3])
+def test_callback_follows_the_fit_schedule(mode, blocks):
+    model = SmoothEMGaussianMixtureModel(
+        mode=mode, max_steps=blocks, internal_steps=2, random_state=17
+    )
+    snapshots = []
+    model.fit(_data(), iteration_callback=snapshots.append)
+
+    expected = [("initialization", 0, 0)]
+    for block in range(1, blocks + 1):
+        warmup = mode == "inhomogeneous" and block == 1
+        phase = "warmup" if warmup else "optimization"
+        expected.extend([(phase, block, 1), (phase, block, 2), ("labeling", block, 2)])
+
+    assert [
+        (step.phase, step.metadata["external_step"], step.metadata["internal_step"])
+        for step in snapshots
+    ] == expected
+    assert [step.iteration for step in snapshots] == list(range(len(expected)))
+    assert model.n_iter_ == len(expected) - 1
+    assert len(model.history_) == len(expected)
+    for step, saved in zip(snapshots, model.history_):
+        assert step is saved
